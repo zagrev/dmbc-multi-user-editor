@@ -1,13 +1,29 @@
 # dmbc-multi-user-editor
 
-A replacement editor for WordPress that supports multiple simultaneous users.
+A custom WebSocket synchronization provider for Gutenberg collaboration.
 
-The current release is a scaffold only; collaborative editing is not implemented.
+The plugin keeps the Gutenberg editor and replaces its default synchronization
+transport with a Hocuspocus WebSocket provider. It requires the experimental
+real-time collaboration feature from the Gutenberg plugin; this feature is not
+enabled by default in WordPress core. Enable it in the Gutenberg plugin's
+**Settings → Writing** screen.
 
 ## Setup
 
 Run `composer install` in this directory, then activate **dmbc-multi-user-editor**
-in WordPress. Requires WordPress 6.0+ and PHP 8.0+.
+in WordPress. Build the browser bundle first by running `npm ci && npm run build`
+in `assets/`. Requires WordPress 6.0+ and PHP 8.0+.
+
+Set the WebSocket server URL under **Settings → DMBC Editor**. Production
+installations must use `wss://`; local `ws://localhost` is permitted for
+development. Add a random `DMBC_EDITOR_JWT_SECRET` of at least 32 characters to
+`wp-config.php`; the collaboration server must use the same secret to validate
+the short-lived, per-post authorization tokens.
+
+The plugin-side transport is implemented here; the separate server must verify
+JWT signatures and room claims, persist Gutenberg's Yjs document format and WAL,
+and mediate out-of-band post writes before this setup is safe for production.
+The current server scaffold does not yet implement those design requirements.
 
 ## Updates and releases
 

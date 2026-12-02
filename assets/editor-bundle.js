@@ -1,87 +1,85 @@
-import { Editor } from '@tiptap/core';
-import StarterKit from '@tiptap/starter-kit';
-import Collaboration from '@tiptap/extension-collaboration';
-import CollaborationCursor from '@tiptap/extension-collaboration-cursor';
-import * as Y from 'yjs';
-import { WebsocketProvider } from 'y-websocket';
+import { HocuspocusProvider } from '@hocuspocus/provider';
 
-document.addEventListener('DOMContentLoaded', () => {
-    if (typeof wpEditorConfig === 'undefined') return;
-
-    const postId = wpEditorConfig.postId;
-    const authToken = wpEditorConfig.userToken;
-    const currentUserName = wpEditorConfig.currentUserName;
-    const currentUserColor = wpEditorConfig.currentUserColor || '#0073aa';
-
-    const wsProtocol = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
-
-    // 1. Initialize a clean Yjs Document state
-    const ydoc = new Y.Doc();
-    const xmlFragment = ydoc.getXmlFragment('default');
-
-    // 2. Connect the provider via the Apache proxy route
-    const provider = new WebsocketProvider(
-        // `${wsProtocol}${window.location.host}/dmbc-editor`,
-        'ws://localhost:1234',
-        postId.toString(),
-        ydoc,
-        { params: { token: authToken } }
-    );
-
-    // 3. Initialize the Tiptap Editor instance immediately
-    const editor = new Editor({
-        element: document.getElementById('dmbc-tiptap-container'),
-        extensions: [
-            StarterKit.configure({
-                history: false // Disable internal tracking so Yjs handles undo/redo stacks
-            }),
-            Collaboration.configure({
-                document: ydoc
-            }),
-            CollaborationCursor.configure({
-                provider: provider,
-                awareness: provider.awareness,
-                user: { name: currentUserName, color: currentUserColor },
-            }),
-        ],
+const getSyncToken = async (objectType, objectId) => {
+    const response = await window.wp.apiFetch({
+        path: window.dmbcEditorConfig.authPath,
+        method: 'GET',
+        data: { objectType, objectId },
     });
 
-    // 4. Handle initial content seeding SAFELY after synchronization completes
-    let dynamicSeedGuard = false;
+    if (!response.token || !response.url || !response.room) {
+        throw new Error('The collaboration authorization response is incomplete.');
+    }
 
-    provider.on('synced', () => {
-        if (dynamicSeedGuard) return;
-        dynamicSeedGuard = true;
+    return response;
+};
 
-        // Check if the synchronized server document is brand new and empty
-        if (xmlFragment.length === 0) {
-            console.log("Empty collaboration workspace confirmed. Injecting WordPress database content...");
-            const initialContentEl = document.getElementById('dmbc-editor-initial-content');
+const createProvider = async (options, providers) => {
+    const { objectType, objectId, ydoc, awareness } = options;
 
-            if (initialContentEl && initialContentEl.innerHTML.trim() !== '') {
-                // Use Tiptap's native command sequence to parse the HTML string using its own schema
-                editor.commands.setContent(initialContentEl.innerHTML, false);
+    if (!objectId || typeof objectType !== 'string' || !objectType.startsWith('postType/')) {
+        if (providers.length > 0) {
+            return providers[0](options);
+        }
+
+        throw new Error('No sync provider is available for this document.');
+    }
+
+    const authorization = await getSyncToken(objectType, objectId);
+    const listeners = new Map();
+    const provider = new HocuspocusProvider({
+        url: authorization.url,
+        name: authorization.room,
+        document: ydoc,
+        awareness,
+        token: async () => {
+            if (authorization.token) {
+                const token = authorization.token;
+                authorization.token = '';
+                return token;
             }
+
+            return (await getSyncToken(objectType, objectId)).token;
+        },
+    });
+
+    const emit = (status, error) => {
+        currentEvent = error ? { status, error } : { status };
+        for (const listener of listeners.get(status) || []) {
+            listener(currentEvent);
+        }
+    };
+    let currentEvent = { status: 'connecting' };
+
+    provider.on('status', ({ status }) => {
+        if (status === 'connecting' || status === 'connected' || status === 'disconnected') {
+            emit(status);
         }
     });
 
-    // Connection status bar tracking monitors
-    provider.on('status', event => {
-        const statusEl = document.getElementById('dmbc-active-users');
-        if (!statusEl) return;
-        if (event.status === 'connected') {
-            statusEl.innerHTML = `🟢 Connected | Active Users: <strong>${provider.awareness.getStates().size}</strong>`;
-        } else if (event.status === 'connecting') {
-            statusEl.textContent = '⏳ Connecting to collaboration room...';
-        } else {
-            statusEl.textContent = '🔴 Disconnected from server';
-        }
+    provider.on('authenticationFailed', ({ reason }) => {
+        emit('disconnected', new Error(reason || 'Collaboration authorization failed.'));
     });
 
-    provider.awareness.on('change', () => {
-        const statusEl = document.getElementById('dmbc-active-users');
-        if (statusEl && provider.shouldConnect) {
-            statusEl.innerHTML = `🟢 Connected | Active Users: <strong>${provider.awareness.getStates().size}</strong>`;
-        }
-    });
-});
+    return {
+        destroy: () => provider.destroy(),
+        on: (event, callback) => {
+            if (!listeners.has(event)) {
+                listeners.set(event, new Set());
+            }
+            listeners.get(event).add(callback);
+            if (event === currentEvent.status) {
+                callback(currentEvent);
+            }
+            return () => listeners.get(event).delete(callback);
+        },
+    };
+};
+
+window.wp.hooks.addFilter(
+    'sync.providers',
+    'dmbc-multi-user-editor/hocuspocus',
+    (providers) => [
+        (options) => createProvider(options, providers),
+    ]
+);
