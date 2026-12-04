@@ -30,6 +30,13 @@ final class Plugin {
 	public static function activate(): void {
 		global $wpdb;
 
+		$experiments = \get_option( 'gutenberg-experiments', array() );
+		if ( ! \is_array( $experiments ) ) {
+			$experiments = array();
+		}
+		$experiments['gutenberg-real-time-collaboration'] = true;
+		\update_option( 'gutenberg-experiments', $experiments );
+
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 
 		$charset_collate = $wpdb->get_charset_collate();
@@ -45,7 +52,7 @@ final class Plugin {
 				created_at datetime NOT NULL,
 				UNIQUE KEY post_seq (post_id, seq),
 				KEY created_at (created_at)
-			) {$charset_collate};"
+			) ENGINE=InnoDB {$charset_collate};"
 		);
 
 		\dbDelta(
@@ -55,7 +62,7 @@ final class Plugin {
 				snapshot_data longblob NOT NULL,
 				updated_at datetime NOT NULL,
 				PRIMARY KEY  (post_id)
-			) {$charset_collate};"
+			) ENGINE=InnoDB {$charset_collate};"
 		);
 	}
 
@@ -295,7 +302,7 @@ final class Plugin {
 		\wp_enqueue_script(
 			'dmbc-editor-sync',
 			\plugin_dir_url( $plugin_file ) . 'assets/editor-bundle.min.js',
-			array( 'wp-hooks', 'wp-api-fetch' ),
+			array( 'wp-hooks', 'wp-api-fetch', 'wp-data' ),
 			$version,
 			true
 		);

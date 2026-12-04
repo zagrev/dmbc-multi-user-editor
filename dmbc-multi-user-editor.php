@@ -49,9 +49,11 @@ if ( ! \is_readable( __DIR__ . '/vendor/autoload.php' ) ) {
 require_once __DIR__ . '/vendor/autoload.php';
 
 require_once __DIR__ . '/includes/class-plugin.php';
+require_once __DIR__ . '/includes/class-wal-store.php';
 
 \register_activation_hook( __FILE__, array( Plugin::class, 'activate' ) );
 Plugin::register();
+Wal_Store::register();
 
 \add_action(
 	'plugins_loaded',

@@ -5,7 +5,7 @@
   "main": "editor-bundle.js",
   "scripts": {
     "build": "esbuild editor-bundle.js --bundle --minify --outfile=editor-bundle.min.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test editor-bundle.test.js"
   },
   "keywords": [],
   "author": "",

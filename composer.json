@@ -12,6 +12,6 @@
     "sort-packages": true
   },
   "scripts": {
-    "lint": "@php -l dmbc-multi-user-editor.php && @php -l includes/class-plugin.php"
+    "lint": "@php -l dmbc-multi-user-editor.php && @php -l includes/class-plugin.php && @php -l includes/class-wal-store.php"
   }
 }

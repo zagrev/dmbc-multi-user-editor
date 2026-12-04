@@ -2,6 +2,26 @@
 
 **Date:** 2026-11-30
 
+**Implementation update (2026-12-03):** The companion server now verifies
+WordPress JWTs and journals SyncStep2/incremental updates through the plugin's
+privileged REST API. The awaited Hocuspocus `beforeSync` hook, not `onChange`,
+commits each delta before native application/broadcast/acknowledgement.
+Per-post message queues and InnoDB row locks enforce ordering. Exact
+sequence/bytes/user retries are idempotent. Recovery loads the latest
+checkpoint and a paginated, fixed-head tail, with full-log replay when no
+checkpoint exists. Both tables must use InnoDB and
+`innodb_flush_log_at_trx_commit=1`; storage is refused otherwise.
+
+Checkpointing currently **retains all log entries** for audit and retry
+detection. The original plugin table schema is reused below; origin is
+implicitly `editor`, and only the latest checkpoint is retained. Permanent
+post deletion purges both tables' history for that post.
+
+The remaining sections include target-design work: sequence-tagged client
+messages, destructive compaction/archival, server-side Gutenberg-to-post
+projection, and interception of out-of-band WordPress writes are **not**
+implemented. Current reconnects use native Hocuspocus/Yjs state vectors.
+
 This document describes how to apply the **write-ahead log (WAL)** pattern from
 database engineering to multi-user editing: all changes to a shared "master"
 document are first appended to a durable, ordered log, and the master document
@@ -94,28 +114,28 @@ so use one:
 
 ```sql
 CREATE TABLE wp_dmbc_doc_log (
-  id         BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   post_id    BIGINT UNSIGNED NOT NULL,
   seq        BIGINT UNSIGNED NOT NULL,        -- per-document LSN
-  user_id    BIGINT UNSIGNED NOT NULL,        -- verified attribution
-  origin     VARCHAR(32) NOT NULL,            -- 'editor' | 'rest' | 'wp-cli' | 'agent'
-  created_at DATETIME(3) NOT NULL,
-  update_blob MEDIUMBLOB NOT NULL,            -- Yjs binary update
-  UNIQUE KEY per_doc_seq (post_id, seq),
-  KEY by_doc_time (post_id, created_at)
-);
+  update_data LONGBLOB NOT NULL,              -- Yjs binary update
+  user_id    BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL,               -- UTC
+  UNIQUE KEY post_seq (post_id, seq),
+  KEY created_at (created_at)
+) ENGINE=InnoDB;
 
 CREATE TABLE wp_dmbc_doc_snapshots (
-  post_id    BIGINT UNSIGNED NOT NULL,
-  seq        BIGINT UNSIGNED NOT NULL,        -- log position this snapshot covers
-  created_at DATETIME(3) NOT NULL,
-  state_blob MEDIUMBLOB NOT NULL,             -- Y.encodeStateAsUpdate(doc)
-  PRIMARY KEY (post_id, seq)
-);
+  post_id      BIGINT UNSIGNED NOT NULL,
+  seq          BIGINT UNSIGNED NOT NULL,      -- log position this checkpoint covers
+  snapshot_data LONGBLOB NOT NULL,            -- Y.encodeStateAsUpdate(doc)
+  updated_at   DATETIME NOT NULL,             -- UTC
+  PRIMARY KEY (post_id)
+) ENGINE=InnoDB;
 ```
 
-The `UNIQUE (post_id, seq)` constraint doubles as an idempotency guard against
-double-writes on retry.
+The `UNIQUE (post_id, seq)` constraint and exact binary/user comparison prevent
+double-writes on retry. The snapshot row also provides the per-post transaction
+lock. Appends must use the next consecutive sequence; conflicting retries and
+sequence gaps return HTTP 409.
 
 ### 3.3 Checkpoints and compaction
 
@@ -136,6 +156,9 @@ This mirrors Gutenberg's existing polling provider, which compacts after 50
 stored updates — the same instinct, formalized.
 
 ### 3.4 Client catch-up and recovery
+
+The current provider uses Yjs state-vector synchronization after server replay.
+A future sequence-aware client protocol could extend this as follows:
 
 - Each client tracks the highest `seq` it has applied.
 - **On reconnect:** client sends `last_seq`; server streams entries
@@ -188,9 +211,11 @@ Option B's auditability without its transformation complexity.
 
 **`dmbc-editor-server` (Node, Hocuspocus recommended):**
 - One Hocuspocus document per post; `onAuthenticate` verifies the WP-minted JWT.
-- `onChange`/`onStoreDocument` hooks implement steps 3–6 of the write path:
-  assign `seq`, append to `wp_dmbc_doc_log` (direct DB access or a privileged
-  WP REST endpoint), checkpoint on debounce.
+- `beforeHandleMessage`/`afterHandleMessage` serialize each post's messages;
+  awaited `beforeSync` assigns `seq` and commits to `wp_dmbc_doc_log` through
+  privileged WordPress REST endpoints before Hocuspocus applies or acknowledges.
+- `onStoreDocument` writes a checkpoint under the same queue lock.
+- `onChange` is diagnostic only; it is too late to guarantee log-before-apply.
 - Holds the authoritative master `Y.Doc`; serves snapshot + tail on join.
 
 **`dmbc-multi-user-editor` (this plugin):**
@@ -200,7 +225,11 @@ Option B's auditability without its transformation complexity.
   [gutenberg-sync-capabilities.md](./gutenberg-sync-capabilities.md)).
 - Exposes the JWT-minting REST endpoint (per-post `edit_post` check).
 - Creates the log/snapshot tables on activation.
-- Hooks `post_updated` / `rest_insert_post` to detect out-of-band writes and
+- Exposes privileged load, append and checkpoint endpoints under
+  `/wp-json/dmbc-editor/v1/documents`, with service capability checks, binary
+  limits, transactional sequence allocation and retry detection.
+- Deletes a post's log and checkpoint when that post is permanently deleted.
+- **Still planned:** hook `post_updated` / `rest_insert_post` to detect out-of-band writes and
   either block them during active sessions or forward them to the server for
   ingestion as log entries.
 - Optionally surfaces the log as an **attributed revision history UI** — a
